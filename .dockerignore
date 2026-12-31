@@ -1,0 +1,6 @@
+.git
+.github
+doc
+scripts
+*.md
+docker-compose*.yml
