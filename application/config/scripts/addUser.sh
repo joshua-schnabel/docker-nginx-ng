@@ -6,11 +6,11 @@ set -o errexit -o pipefail -o noclobber -o nounset
 # -use return value from ${PIPESTATUS[0]}, because ! hosed $?
 ! getopt --test > /dev/null
 if [[ ${PIPESTATUS[0]} -ne 4 ]]; then
-    echo 'I’m sorry, `getopt --test` failed in this environment.'
+    echo 'getopt --test failed in this environment.'
     exit 1
 fi
 
-OPTIONS=p:u:h?
+OPTIONS=p:u:h
 LONGOPTS=password:,user:,help
 
 # -regarding ! and PIPESTATUS see above
@@ -28,11 +28,10 @@ eval set -- "$PARSED"
 
 USERNAME=''
 PASSWORD=''
-FILENAME=''
 
 function printHelp() {
     me="$(basename "$(test -L "$0" && readlink "$0" || echo "$0")")";
-    echo "usage: $me";
+    echo "usage: $me [-u|--user <name>] [-p|--password <password>] <htpasswd file>";
 }
 
 while true; do
@@ -45,9 +44,9 @@ while true; do
             PASSWORD="$2"
             shift 2
             ;;
-        --help|h|?)
+        -h|--help)
             printHelp
-            shift 2
+            exit 0
             ;;
         --)
             shift
@@ -65,21 +64,28 @@ fi
 if [ -z "$USERNAME" ]
 then
         echo -n "Username:"
-        read USERNAME
+        read -r USERNAME
 fi
 
 if [ -z "$PASSWORD" ]
 then
         echo -n "Password:"
-        read -s PASSWORD
+        read -rs PASSWORD
 fi
 
-SALT="$(openssl rand 3)"
-SHA1="$(printf "%s%s" "$PASSWORD" "$SALT" | openssl dgst -binary -sha1)"
+# The name becomes a directory and a field of the htpasswd file
+if [[ ! "$USERNAME" =~ ^[A-Za-z0-9][A-Za-z0-9@._-]*$ ]]; then
+    echo "Invalid user name: only letters, digits and @ . _ - are allowed." >&2
+    exit 5
+fi
+if [[ -f "$1" ]] && cut -d: -f1 "$1" | grep -xF -- "$USERNAME" >/dev/null; then
+    echo "User $USERNAME already exists in $1." >&2
+    exit 6
+fi
 
-UH=$(printf "${USERNAME}:{SSHA}%s\n" "$(printf "%s%s" "$SHA1" "$SALT" | base64)")
+# SHA-512 crypt, from stdin so the password shows in no process list
+HASH="$(printf '%s\n' "$PASSWORD" | openssl passwd -6 -stdin)"
 
-mkdir "/media/data/webdav/${USERNAME}"
-chown -R www-data:www-data "/media/data/webdav/${USERNAME}"
+mkdir -p "/application/data/webdav/${USERNAME}"
 
-echo "$UH" >> "$1"
+printf '%s:%s\n' "$USERNAME" "$HASH" >> "$1"

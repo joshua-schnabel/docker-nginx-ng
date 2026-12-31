@@ -2,10 +2,9 @@
 
 ![](https://img.shields.io/badge/base--image-alpine-blue?logo=docker&logoColor=white)
 [![](https://img.shields.io/docker/stars/jschnabel/nginx?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx)
-[![](https://img.shields.io/badge/docker%20build-automated-blue?logo=docker&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx/actions?query=workflow%3Adocker)
 [![](https://img.shields.io/docker/pulls/jschnabel/nginx?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx)
-[![](https://img.shields.io/github/license/joshua-schnabel/docker-nginx?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx/blob/main/LICENSE)
-[![](https://img.shields.io/github/issues/joshua-schnabel/docker-nginx?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx/issues)
+[![](https://img.shields.io/github/license/joshua-schnabel/docker-nginx-ng?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/blob/main/LICENSE)
+[![](https://img.shields.io/github/issues/joshua-schnabel/docker-nginx-ng?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/issues)
 
 [![Quick start](https://img.shields.io/badge/docs-Quick%20start-blue)](#quick-start)
 [![Configuration](https://img.shields.io/badge/docs-Configuration-blue)](#configuration-options)
@@ -18,14 +17,12 @@ ___A lightweight, pre-configured nginx container with HTTP/2, TLS 1.3 and SSL La
 Current Version:
 [![](https://img.shields.io/docker/v/jschnabel/nginx/latest?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
 [![](https://img.shields.io/docker/image-size/jschnabel/nginx/latest?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
-[![](https://img.shields.io/github/actions/workflow/status/joshua-schnabel/docker-nginx/docker.yml?branch=main)](https://github.com/joshua-schnabel/docker-nginx/actions?query=branch%3Amain+workflow%3Adocker)
-[![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx/main?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx/commits/main)
+[![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx-ng/main?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/commits/main)
 
 Development Version:
 [![](https://img.shields.io/docker/v/jschnabel/nginx/latest-dev?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
 [![](https://img.shields.io/docker/image-size/jschnabel/nginx/latest-dev?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
-[![](https://img.shields.io/github/actions/workflow/status/joshua-schnabel/docker-nginx/docker.yml?branch=dev)](https://github.com/joshua-schnabel/docker-nginx/actions?query=branch%3Adev+workflow%3Adocker)
-[![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx/dev?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx/commits/dev)
+[![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx-ng/dev?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/commits/dev)
 
 - Built on lightweight and secure Alpine Linux
 - Very small Docker image footprint
@@ -41,7 +38,7 @@ Development Version:
 
 With this image you get a preconfigured nginx image with HTTP/2 and modern TLS defaults.
 
-By default it runs HTTP on 8080 (TLS_MODE=off). To enable HTTPS, set TLS_MODE=custom (use your own certs) or TLS_MODE=acme (automatic Let’s Encrypt). In TLS modes a self‑signed cert is created only if no valid cert exists, so you have HTTPS immediately while ACME provisioning completes. Existing certs are renewed automatically when they are self-signed or within 20 days of expiry. Mount `/application/data` to persist certificates, configs and logs. The provided TLS snippets are tuned for an SSL Labs A rating.
+By default it runs HTTP on 8080 (TLS_MODE=off). To enable HTTPS, set TLS_MODE=custom (use your own certs) or TLS_MODE=acme (automatic Let’s Encrypt). In TLS modes a self‑signed cert is created only if no valid cert exists, so you have HTTPS immediately while ACME provisioning completes. In `acme` mode certificates are renewed while the container runs, once they are within 20 days of expiry. A certificate you provide yourself is never overwritten. Mount `/application/data` to persist certificates, configs and logs. The provided TLS snippets are tuned for an SSL Labs A rating.
 
 ![SSL Labs rating](./doc/image/ssllabs.png)
 
@@ -62,7 +59,7 @@ By default it runs HTTP on 8080 (TLS_MODE=off). To enable HTTPS, set TLS_MODE=cu
 - [ACME notes](#acme-notes)
 - [Metrics & health](#metrics--health)
 - [Troubleshooting](#troubleshooting)
-- [Upgrade notes (older releases → 1.3.x)](#upgrade-notes-older-releases--13x)
+- [Upgrade notes (1.x → 2.0)](#upgrade-notes-1x--20)
 
 ## Quick start
 
@@ -100,7 +97,7 @@ services:
       - ./data:/application/data
 ```
 
-Create your site config in `./data/sites-enabled/*.conf`, point `server_name` to your public domain and make sure ports 80/443 reach the container. The entrypoint issues/renews Let’s Encrypt certificates automatically.
+Create your site config in `./data/sites-enabled/*.conf`, point `server_name` to your public domain and make sure ports 80/443 reach the container. The container requests Let’s Encrypt certificates once nginx is up and renews them while it runs.
 
 ## Example Usages
 
@@ -149,8 +146,9 @@ server {
 }
 
 server {
-  listen 8443 ssl http2;
-  listen [::]:8443 ssl http2;
+  listen 8443 ssl;
+  listen [::]:8443 ssl;
+  http2 on;
   server_name <your.domain>;
 
   ssl_certificate     /application/data/certs/<your.domain>.pem;
@@ -217,7 +215,8 @@ location / {
 upstream app_backend { server app:3000; }
 
 server {
-  listen 8443 ssl http2;
+  listen 8443 ssl;
+  http2 on;
   server_name example.com;
 
   ssl_certificate     /application/data/certs/example.com.pem;
@@ -246,10 +245,11 @@ server {
 | `ACME_ECC`      | `true`, `false`                      | `true`      | No       | Issue ECDSA certificates when `true`; switch to RSA when `false`. |
 | `ACME_KEYLENGTH`| `ec-256`, `ec-384`, `3072`, `4096`   | `ec-384`    | No       | Select curve/bit length. When `ACME_ECC=false`, only numeric values are accepted. |
 | `ACME_DEBUG`    | `true`, `false`                      | `false`     | No       | Adds `--debug 2` to acme.sh for verbose troubleshooting output. |
-| `ACME_FORCE`    | `true`, `false`                      | `false`     | No       | Forces acme.sh to re-issue immediately (overrides the built-in 20-day renewal window). |
-| `ACME_CA_BUNDLE`| Absolute path to PEM bundle          | (empty)     | No       | Optional custom trust store forwarded to acme.sh via `--ca-bundle`. Combine with dropping CA files into `/application/data/certs/acmesh/ca`. |
+| `ACME_FORCE`    | `true`, `false`                      | `false`     | No       | Requests new certificates once at every container start, whatever their remaining lifetime. Mind the CA’s rate limits. |
+| `MAINTENANCE_INTERVAL` | Seconds                     | `43200`     | No       | How often the running container checks certificates (`TLS_MODE=acme`) and log rotation. Logs rotate once a day at most. |
+| `ACME_CA_BUNDLE`| Absolute path to PEM bundle          | (empty)     | No       | Optional file with additional trusted CAs for acme.sh. Can be combined with dropping CA files into `/application/data/certs/acmesh/ca`. |
 
-*Tip: Drop additional CA certificates (PEM) into `/application/data/certs/acmesh/ca/`; the entrypoint runs `openssl rehash` on this directory before every ACME invocation.
+*Tip: Drop additional CA certificates (PEM) into `/application/data/certs/acmesh/ca/`; the entrypoint runs `openssl rehash` on this directory at every start.
 
 ### Container ports
 
@@ -266,10 +266,10 @@ On startup the container copies the initial skeleton from `/application/data-fs`
 
 | Directory                               | What to put here / Purpose                                                                 |
 |-----------------------------------------|---------------------------------------------------------------------------------------------|
-| /application/data/certs                 | TLS certificates and private keys (`*.pem`, `*.key`). ACME-issued certs also land here. ACME state under `/application/data/certs/acmesh/{config,certs,ca}`. |
+| /application/data/certs                 | TLS certificates and private keys. `<name>.pem` holds the certificate **followed by its intermediates**, `<name>.key` the key; ACME writes them the same way. `<name>` is the `server_name` list joined with `_`. ACME state under `/application/data/certs/acmesh/{config,certs,ca}`. |
 | /application/data/dhparams              | Diffie-Hellman parameters (file `dhparam4096.dh` is auto-generated if missing).            |
 | /application/data/locations             | Optional per-site include snippets; defaults include this path in server blocks.          |
-| /application/data/logs                  | Nginx access/error logs (rotated by cron/logrotate).                                       |
+| /application/data/logs                  | Nginx access/error logs (rotated daily by logrotate).                                       |
 | /application/data/passwords             | Basic Auth files, e.g. `htpasswd` (managed by `/application/config/scripts/addUser.sh`).   |
 | /application/data/sites-enabled         | HTTP server blocks (`*.conf`) loaded by nginx.                                             |
 | /application/data/streams               | Stream (TCP) configs (`*.conf`) loaded by nginx.                                           |
@@ -279,7 +279,7 @@ On startup the container copies the initial skeleton from `/application/data-fs`
 
 ## Logs
 
-Access and error logs are under `/application/data/logs`. Logrotate is configured and runs via cron inside the container.
+Access and error logs are under `/application/data/logs`. Logrotate rotates them once a day inside the container and keeps 7 days.
 
 ## Better SSL Labs grade
 
@@ -313,7 +313,7 @@ services:
 This image is hardened by default (non-root user 1001, restricted paths). To run it as securely as possible:
 
 - Use a read-only root filesystem and only the tmpfs mounts required
-- Drop all Linux capabilities, add back only NET_BIND_SERVICE
+- Drop all Linux capabilities (none is needed, the ports are above 1024)
 - Enable no-new-privileges
 - Expose only the ports you need — do not publish port 4444
 - Configure ulimits for nproc/nofile and cap log size
@@ -348,13 +348,11 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: ["ALL"]
-    cap_add: ["NET_BIND_SERVICE"]
     read_only: true
     tmpfs:
       - /application/run:size=2M,uid=1001,gid=1001,mode=0770,noexec,nosuid,nodev
       - /application/tmp:size=32M,uid=1001,gid=1001,mode=0770,noexec,nosuid,nodev
       - /var/lib/nginx/logs:size=8M,uid=1001,gid=1001,mode=0755,noexec,nosuid,nodev
-      - /application/bin/acmesh/ca/:size=8M,uid=1001,gid=1001,mode=0755,noexec,nosuid,nodev
     ulimits:
       nproc: 65535
       nofile:
@@ -373,19 +371,21 @@ Tips:
 - Put custom sites/streams under `/application/data/sites-enabled` and `/application/data/streams`
 - Sensitive files (keys) are restricted to user 1001 by default
 
-## Upgrade notes (older releases → 1.3.x)
+## Upgrade notes (1.x → 2.0)
 
 - Paths migrated from `/media/...` to `/application/...` — update volumes accordingly
 - Internal ports are 8080/8443 (instead of 80/443). Host ports remain freely mappable
+- The container runs as UID/GID 1001 — the mounted data directory has to be writable for it
+- `linux/arm/v7` is no longer built; use a 64-bit system (`linux/arm64`)
 - ACME is integrated — legacy Certbot/standalone ACME instructions are optional
 
 ## Image tags & architectures
 
 | Tag          | Purpose                | Branch | Architectures                         |
 |--------------|------------------------|--------|---------------------------------------|
-| latest       | Stable release         | main   | linux/amd64, linux/arm64, linux/arm/v7|
-| latest-dev   | Development snapshot   | dev    | linux/amd64, linux/arm64, linux/arm/v7|
-| versioned    | Pinned release (e.g. version-1.3.0) | tags | linux/amd64, linux/arm64, linux/arm/v7 |
+| latest       | Stable release         | main   | linux/amd64, linux/arm64|
+| latest-dev   | Development snapshot   | dev    | linux/amd64, linux/arm64|
+| versioned    | Pinned release (e.g. 2.0.0) | tags | linux/amd64, linux/arm64 |
 
 ## Snippet catalog
 
@@ -415,13 +415,13 @@ Tips:
 - Certificates are grouped per server block by its `server_name` list. Use separate site files if you need different cert groupings.
 - Do not block `/.well-known/acme-challenge/` in custom locations.
 - Debugging: set `ACME_DEBUG=true` to surface detailed `acme.sh` output (kept off in production to reduce noise).
-- Renewal triggers: existing certs are replaced when they are self-signed or have 20 days (or less) remaining, ensuring timely ACME renewals without manual checks.
+- Renewal: every `MAINTENANCE_INTERVAL` the running container replaces certificates that are self-signed or have 20 days or less remaining, and reloads nginx. If a request fails, the certificate in place stays.
 - Custom trust (private PKI / TLS interception):
   - Drop one PEM per CA into `/application/data/certs/acmesh/ca/` (e.g. `corp-root.pem`).
-  - On each ACME run the entrypoint executes `openssl rehash /application/data/certs/acmesh/ca` and always invokes `acme.sh` with `--ca-path /application/data/certs/acmesh/ca`.
-  - Optionally supply a monolithic file via `ACME_CA_BUNDLE=/application/data/certs/custom-bundle.pem` (concatenated PEMs). Both directory (`--ca-path`) and bundle (`--ca-bundle`) are then available to OpenSSL.
+  - At every start the entrypoint executes `openssl rehash /application/data/certs/acmesh/ca`. It always invokes `acme.sh` with `--ca-path /application/data/certs/acmesh/ca`.
+  - Optionally supply one file via `ACME_CA_BUNDLE=/application/data/certs/custom-bundle.pem` (concatenated PEMs). At every start its certificates are copied into the same directory as `bundle-<n>.pem`.
   - Effect: lets ACME validation succeed when corporate proxies replace certificates or when using internal ACME endpoints. Hashing speeds issuer lookup versus scanning a large flat bundle.
-  - Updating trust: add/remove PEMs then restart the container (or wait for next ACME cycle). Hashes regenerate automatically.
+  - Updating trust: add/remove PEMs then restart the container. Hashes regenerate automatically.
   - Verification inside container: `ls -l /application/data/certs/acmesh/ca` should show hash symlinks like `abcd1234.0` pointing to your PEMs.
   - If you do not need custom trust, simply leave the directory empty (it is still passed but unused). Avoid placing unrelated certs to keep trust surface minimal.
 
@@ -440,3 +440,12 @@ scrape_configs:
       - targets: ["nginx:4444"]
 ```
 
+## Troubleshooting
+
+- `docker logs <container>` shows the entrypoint, acme.sh and the start of nginx; nginx itself logs to `/application/data/logs/error.log`.
+- `Only one of … exists, refusing to overwrite it`: a certificate without its key, or the reverse. Add the missing file or remove both.
+- ACME fails: set `ACME_DEBUG=true` and try `ACME_SERVER=letsencrypt_test` until it works. Port 80 of the domain has to reach port 8080 of the container.
+
+## Development
+
+`scripts/integration-test.sh` builds the image and tests all three TLS modes, ACME against a local [Pebble](https://github.com/letsencrypt/pebble) server. It needs Docker with Compose and Bash. `SKIP_BUILD=1 IMAGE=<ref>` tests an existing image.

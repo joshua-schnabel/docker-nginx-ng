@@ -6,9 +6,6 @@ umask 027
 
 # Set important directory and file variables
 L_SITESENABLED_DIR="/application/data/sites-enabled/"
-L_SITESENABLED_DEFAULT="/application/data/sites-enabled/default.conf"
-L_SITESENABLED_SSL="/application/data/sites-enabled-ssl/default-ssl.conf"
-L_SITESENABLED_REDIRECT="/application/data/sites-enabled-redirect/default-redirect.conf"
 L_DHFILE="/application/data/dhparams/dhparam4096.dh"
 
 # TLS mode: off, custom, acme
@@ -21,7 +18,12 @@ L_KEYLENGTH="${ACME_KEYLENGTH:-ec-384}"
 L_OUTPUT_FORMAT="${OUTPUT_FORMAT:-human}"
 L_ACME_DEBUG="${ACME_DEBUG:-false}"  # Enable acme.sh debug output when true
 L_ACME_CA_BUNDLE="${ACME_CA_BUNDLE:-}"  # Optional custom CA bundle file path for acme.sh
-L_ACME_FORCE="${ACME_FORCE:-false}"  # Force ACME issuance/renewal when true
+L_ACME_FORCE="${ACME_FORCE:-false}"  # Force one ACME issuance per container start when true
+L_MAINTENANCE_INTERVAL="${MAINTENANCE_INTERVAL:-43200}"  # Seconds between certificate and log checks
+
+# Organisation in the subject of the self-signed certificates created here. Only a
+# certificate that carries it may be replaced by another self-signed one.
+L_PLACEHOLDER_ORG="docker-nginx placeholder"
 
 L_COMMAND=("$@")
 
@@ -31,7 +33,8 @@ log() {
     local custom_icon="$2"
     shift 2
     local message="$*"
-    local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    local timestamp
+    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     
     if [ "$L_OUTPUT_FORMAT" = "json" ]; then
         echo "{\"timestamp\":\"$timestamp\",\"level\":\"$level\",\"message\":\"$message\"}"
@@ -91,6 +94,11 @@ if [[ ! "$L_ACME_FORCE" =~ ^(true|false)$ ]]; then
     exit 1
 fi
 
+if [[ ! "$L_MAINTENANCE_INTERVAL" =~ ^[1-9][0-9]*$ ]]; then
+    log "ERROR" "🔧" "Invalid MAINTENANCE_INTERVAL: $L_MAINTENANCE_INTERVAL. Must be a number of seconds" >&2
+    exit 1
+fi
+
 # Validate optional CA bundle path if provided (must exist and be a regular file)
 if [ -n "$L_ACME_CA_BUNDLE" ]; then
     if [ ! -f "$L_ACME_CA_BUNDLE" ]; then
@@ -108,7 +116,7 @@ fi
 ### Get nginx version from system and changelog
 # https://stackoverflow.com/questions/50729099/bash-nginx-version-check-cut
 command="nginx -v"
-containerv=$(head -n 1 /CHANGELOG 2>/dev/null)
+containerv="${IMAGE_VERSION:-unknown}"
 nginxv=$( ${command} 2>&1 )
 nginxlocal=$(echo $nginxv | grep -o '[0-9.]*$' || echo "unknown")
 ### End version check
@@ -239,104 +247,76 @@ collect_domains() {
     fi
 }
 
-# Function: Generate SSL certificates
-generate_ssl_certificates() {
-    if [ "$L_TLS_MODE" = "custom" ] || [ "$L_TLS_MODE" = "acme" ]; then
-        for group in "${DOMAIN_GROUPS[@]}"; do
-            cert_name=$(echo "$group" | tr ' ' '_' | tr '*' 'wildcard')
-            cert_file="/application/data/certs/${cert_name}.pem"
-            key_file="/application/data/certs/${cert_name}.key"
-            need_cert=false
-            if [ ! -f "$cert_file" ]; then
-                need_cert=true
-            else
-                # Check certificate expiration date
-                end_date=$(openssl x509 -enddate -noout -in "$cert_file" 2>/dev/null | cut -d= -f2)
-                if [ -n "$end_date" ]; then
-                    # Convert OpenSSL date format "Aug  3 11:32:45 2026 GMT" to epoch
-                    # Use AWK to parse and convert to standard date format
-                    formatted_date=$(echo "$end_date" | awk '{
-                        months["Jan"]=1; months["Feb"]=2; months["Mar"]=3; months["Apr"]=4;
-                        months["May"]=5; months["Jun"]=6; months["Jul"]=7; months["Aug"]=8;
-                        months["Sep"]=9; months["Oct"]=10; months["Nov"]=11; months["Dec"]=12;
-                        # Handle potential double spaces in day field
-                        day = $2; gsub(/^[ ]*/, "", day); gsub(/[ ]*$/, "", day);
-                        printf "%04d-%02d-%02d %s\n", $4, months[$1], day, $3
-                    }')
-                    
-                    # Try to convert to epoch, with fallback
-                    if [ -n "$formatted_date" ]; then
-                        end_epoch=$(date -d "$formatted_date" +%s 2>/dev/null || echo "0")
-                    else
-                        end_epoch=0
-                    fi
-                    
-                    if [ "$end_epoch" -gt 0 ]; then
-                        now_epoch=$(date +%s)
-                        days_left=$(( (end_epoch - now_epoch) / 86400 ))
-                        if [ "$days_left" -lt 30 ]; then
-                            need_cert=true
-                            log "INFO" "🔐" "Certificate for $group expires in $days_left days, renewal needed"
-                        else
-                            log "INFO" "🔐" "Certificate for $group valid for $days_left more days"
-                        fi
-                    else
-                        log "WARN" "🔐" "Could not parse certificate expiration date for $group, will regenerate"
-                        need_cert=true
-                    fi
-                else
-                    need_cert=true
-                fi
-            fi
-            if [ "$need_cert" = true ]; then
-                log "INFO" "🔐" "Generating new certificate for: $group"
-                # Create secure directory for private keys
-                mkdir -p /application/data/certs
-                chmod 750 /application/data/certs
-                
-                # Generate certificate with progress suppressed, capture errors
-                if openssl req -x509 -newkey rsa:4096 -keyout "$key_file" -out "$cert_file" -days 365 -nodes -subj "/CN=$(echo $group | awk '{print $1}')" -addext "subjectAltName=$(echo $group | sed 's/\([^ ]\+\)/DNS:\1,/g;s/,$//')" 2>/application/tmp/cert_error.log >/dev/null; then
-                    # Set secure permissions on private key and cert
-                    chmod 600 "$key_file"
-                    chmod 640 "$cert_file"
-                    
-                    # Create fullchain.pem (copy of cert for self-signed)
-                    fullchain_file="/application/data/certs/${cert_name}.fullchain.pem"
-                    cp "$cert_file" "$fullchain_file"
-                    chmod 640 "$fullchain_file"
-                    
-                    log "SUCCESS" "🔐" "Certificate for $group created successfully with secure permissions"
-                else
-                    log "ERROR" "🔐" "OpenSSL certificate generation failed for $group"
-                    if [ -f /application/tmp/cert_error.log ] && [ -s /application/tmp/cert_error.log ]; then
-                        log "ERROR" "🔐" "OpenSSL error: $(cat /application/tmp/cert_error.log)"
-                    fi
-                    exit 1
-                fi
-            else
-                log "INFO" "🔐" "Certificate for $group is valid"
-            fi
-        done
-        log "SUCCESS" "🔐" "Certificate check completed"
-    fi
+# Function: Name of the certificate files for a domain group (without extension)
+cert_base() {
+    echo "/application/data/certs/$(echo "$1" | tr ' ' '_' | tr '*' 'w')"
 }
 
-# Function: Handle ACME certificate process
-handle_acme_certificates() {
-    if [ "$L_TLS_MODE" = "acme" ]; then
-        ACME_SH="/application/bin/acmesh/acme.sh"
-        
-        # Check if acme.sh exists
-        if [ ! -f "$ACME_SH" ]; then
-            log "ERROR" "🔧" "acme.sh not found at $ACME_SH"
+# Function: Create self-signed certificates where none exist
+#
+# A certificate somebody put here is never overwritten, however little time it has
+# left: its private key would be lost with it. Only our own placeholder is renewed.
+generate_ssl_certificates() {
+    if [ "$L_TLS_MODE" = "off" ]; then
+        return
+    fi
+    mkdir -p /application/data/certs
+    chmod 750 /application/data/certs
+
+    for group in "${DOMAIN_GROUPS[@]}"; do
+        local base cert_file key_file
+        base=$(cert_base "$group")
+        cert_file="$base.pem"
+        key_file="$base.key"
+
+        if [ -f "$cert_file" ] && [ -f "$key_file" ]; then
+            if openssl x509 -checkend $((30*24*3600)) -noout -in "$cert_file" >/dev/null 2>&1; then
+                log "INFO" "🔐" "Certificate for $group is valid"
+                continue
+            fi
+            if ! openssl x509 -noout -subject -in "$cert_file" 2>/dev/null | grep -F "$L_PLACEHOLDER_ORG" >/dev/null; then
+                log "WARN" "🔐" "Certificate for $group is unreadable or expires within 30 days, keeping it: $cert_file"
+                continue
+            fi
+        elif [ -e "$cert_file" ] || [ -e "$key_file" ]; then
+            log "ERROR" "🔐" "Only one of $cert_file and $key_file exists, refusing to overwrite it"
             exit 1
         fi
-        
-        log "INFO" "🚀" "Starting ACME certificate process"
 
+        log "INFO" "🔐" "Generating self-signed certificate for: $group"
+        local san
+        san=$(printf 'DNS:%s,' $group)
+        if openssl req -x509 -newkey rsa:4096 -keyout "$key_file" -out "$cert_file" -days 365 -nodes \
+            -subj "/O=$L_PLACEHOLDER_ORG/CN=${group%% *}" -addext "subjectAltName=${san%,}" \
+            2>/application/tmp/cert_error.log >/dev/null; then
+            chmod 600 "$key_file"
+            chmod 640 "$cert_file"
+            cp "$cert_file" "$base.fullchain.pem"
+            chmod 640 "$base.fullchain.pem"
+            log "SUCCESS" "🔐" "Self-signed certificate for $group created"
+        else
+            log "ERROR" "🔐" "OpenSSL certificate generation failed for $group: $(cat /application/tmp/cert_error.log)"
+            exit 1
+        fi
+    done
+    log "SUCCESS" "🔐" "Certificate check completed"
+}
+
+# Function: Prepare ACME before nginx starts (CA store, challenge locations)
+prepare_acme() {
+    if [ "$L_TLS_MODE" = "acme" ]; then
         # Prepare (hash) CA directory (concise, openssl only)
         CA_STORE_DIR="/application/data/certs/acmesh/ca"
         mkdir -p "$CA_STORE_DIR"
+        # acme.sh ignores a CA bundle once it is given a CA directory, so the bundle's
+        # certificates join the directory, one per file as rehash wants them
+        rm -f "$CA_STORE_DIR"/bundle-*.pem
+        if [ -n "$L_ACME_CA_BUNDLE" ]; then
+            awk -v dir="$CA_STORE_DIR" '
+                /-----BEGIN CERTIFICATE-----/ { n++; inside = 1 }
+                inside { print > (dir "/bundle-" n ".pem") }
+                /-----END CERTIFICATE-----/ { inside = 0 }' "$L_ACME_CA_BUNDLE"
+        fi
         if ! openssl rehash "$CA_STORE_DIR" >/dev/null 2>/application/tmp/ca_rehash_error.log; then
             if [ -s /application/tmp/ca_rehash_error.log ]; then
                 log "WARN" "🔧" "CA store rehash failed (continuing): $(head -c 160 /application/tmp/ca_rehash_error.log)"
@@ -347,7 +327,7 @@ handle_acme_certificates() {
             log "INFO" "🔧" "CA store hashed: $CA_STORE_DIR"
         fi
         
-        # 1. Check and add location block in all configs
+        # Check and add location block in all configs
         for conf in "$L_SITESENABLED_DIR"*.conf; do
             if [ -f "$conf" ]; then
                 server_name=$(grep -m1 'server_name' "$conf" | awk '{print $2}' | sed 's/;//' | tr -cd '[:alnum:].-')
@@ -369,155 +349,108 @@ EOF
                 fi
             fi
         done
-        # 2. Start nginx temporarily in the background
-        log "INFO" "🌐" "Starting temporary nginx for ACME challenge"
-
-        # Test nginx configuration first
-        if ! nginx -t 2>/dev/null; then
-            log "ERROR" "🌐" "nginx configuration test failed"
-            nginx -t
-            exit 1
-        fi
-        
-        # Start nginx in background and capture any immediate errors
-        nginx 2>/application/tmp/nginx_error.log &
-        NGINX_PID=$!
-        sleep 3
-
-        # Get the actual nginx master process PID
-        NGINX_MASTER_PID=$(ps | grep "nginx: master process" | grep -v grep | awk '{print $1}')
-        
-        # Check if nginx is still running and listening
-        if [ -n "$NGINX_MASTER_PID" ]; then
-            log "SUCCESS" "🌐" "nginx master process (PID: $NGINX_MASTER_PID) is running"
-        else
-            log "ERROR" "🌐" "nginx process died after startup"
-            if [ -f /application/tmp/nginx_error.log ] && [ -s /application/tmp/nginx_error.log ]; then
-                log "ERROR" "🌐" "nginx error: $(cat /application/tmp/nginx_error.log)"
-            fi
-            exit 1
-        fi
-
-        # 3. acme.sh for each domain group
-        for group in "${DOMAIN_GROUPS[@]}"; do
-            acme_domains=""
-            for d in $group; do
-                acme_domains="$acme_domains -d $d"
-            done
-            main_domain=$(echo $group | awk '{print $1}')
-            WEBROOT="/application/data/webroot/$main_domain"
-            mkdir -p "$WEBROOT/.well-known/acme-challenge/"
-            cert_path="/application/data/certs/$(echo "$group" | tr ' ' '_' | tr '*' 'wildcard')"
-            need_cert=false
-            if [ ! -f "$cert_path.pem" ]; then
-                need_cert=true
-            else
-                # Check if certificate is self-signed by comparing subject and issuer
-                subject=$(openssl x509 -in "$cert_path.pem" -noout -subject 2>/dev/null | cut -d= -f2-)
-                issuer=$(openssl x509 -in "$cert_path.pem" -noout -issuer 2>/dev/null | cut -d= -f2-)
-                if [ "$subject" = "$issuer" ]; then
-                    need_cert=true
-                    log "INFO" "🛡️" "Certificate for $group is self-signed, will request ACME certificate"
-                elif ! openssl x509 -checkend $((20*24*3600)) -noout -in "$cert_path.pem" 2>/dev/null; then
-                    need_cert=true
-                    log "INFO" "🛡️" "Certificate for $group expires within 20 days, renewal needed"
-                fi
-            fi
-
-            if [ "$L_ACME_FORCE" = "true" ]; then
-                log "WARN" "🛡️" "ACME_FORCE is enabled, forcing renewal for $group"
-                need_cert=true
-            fi
-            if [ "$need_cert" = true ]; then
-                log "INFO" "🛡️" "Starting acme.sh for: $group (Webroot: $WEBROOT, Server: $L_ACME_SERVER, ECC: $L_ECC, KeyLength: $L_KEYLENGTH)"
-                
-                # Build acme.sh command with configurable parameters
-                acme_cmd="$ACME_SH --issue --webroot \"$WEBROOT\" $acme_domains --server \"$L_ACME_SERVER\" --accountemail \"$L_MAIL\" --cert-file \"$cert_path.pem\" --key-file \"$cert_path.key\" --fullchain-file \"$cert_path.fullchain.pem\" --reloadcmd 'nginx -s reload' --cert-home /application/data/certs/acmesh/certs --config-home /application/data/certs/acmesh/config --ca-path /application/data/certs/acmesh/ca"
-
-                # Optional custom CA bundle
-                if [ -n "$L_ACME_CA_BUNDLE" ]; then
-                    acme_cmd="$acme_cmd --ca-bundle \"$L_ACME_CA_BUNDLE\""
-                fi
-
-                # Add debug flag if enabled
-                if [ "$L_ACME_DEBUG" = "true" ]; then
-                    acme_cmd="$acme_cmd --debug 2"
-                fi
-
-                if [ "$L_ACME_FORCE" = "true" ]; then
-                    acme_cmd="$acme_cmd --force"
-                fi
-                
-                # Add ECC and keylength parameters if ECC is enabled
-                if [ "$L_ECC" = "true" ]; then
-                    acme_cmd="$acme_cmd --ecc --keylength $L_KEYLENGTH"
-                else
-                    # For RSA keys, only use numeric keylengths
-                    case "$L_KEYLENGTH" in
-                        "3072"|"4096")
-                            acme_cmd="$acme_cmd --keylength $L_KEYLENGTH"
-                            ;;
-                        *)
-                            log "WARN" "🛡️" "RSA mode selected but ECC keylength specified, using default RSA 4096"
-                            acme_cmd="$acme_cmd --keylength 4096"
-                            ;;
-                    esac
-                fi
-                
-                # Execute acme.sh command
-                set +e
-                acme_output=$(eval "$acme_cmd" 2>&1)
-                acme_status=$?
-                set -e
-                if [ -n "$acme_output" ]; then
-                    printf '%s\n' "$acme_output"
-                fi
-
-                case "$acme_status" in
-                    0)
-                        # Enforce secure permissions on issued files
-                        chmod 600 "$cert_path.key" 2>/dev/null || true
-                        chmod 640 "$cert_path.pem" "$cert_path.fullchain.pem" 2>/dev/null || true
-                        log "SUCCESS" "🛡️" "acme.sh succeeded for $group"
-                        ;;
-                    2)
-                        # acme.sh uses exit status 2 to indicate "no renewal needed"
-                        log "INFO" "🛡️" "acme.sh skipped renewal for $group (certificate not due yet)"
-                        ;;
-                    *)
-                        if echo "$acme_output" | grep -qiE 'Skipping\. Next renewal time is|No need to renew'; then
-                            log "INFO" "🛡️" "acme.sh skipped renewal for $group (certificate not due yet)"
-                        else
-                            log "ERROR" "🛡️" "acme.sh failed for $group (exit code $acme_status)"
-                        fi
-                        ;;
-                esac
-            else
-                log "INFO" "🛡️" "acme.sh: Certificate for $group already exists and is valid"
-            fi
-        done
-        # 4. Stop temporary nginx and wait for it to finish
-        log "INFO" "🛑" "Stopping temporary nginx"
-
-        nginx -s stop 2>/dev/null;
-        
-        # Wait for nginx master process to stop
-        if [ -n "$(ps | grep "0:00 nginx:" | grep -v grep)" ]; then
-            local count=0
-            while [ -n "$(ps | grep "0:00 nginx:" | grep -v grep)" ] && [ $count -lt 10 ]; do
-                sleep 1
-                count=$((count + 1))
-            done
-            
-            # Force kill if still running
-            if [ -n "$(ps | grep "0:00 nginx:" | grep -v grep)" ]; then
-                log "WARN" "🛑" "Force killing nginx processes"
-                kill -9 $NGINX_MASTER_PID 2>/dev/null || true
-                ps | grep "0:00 nginx:" | grep -v grep | awk '{print $1}' | xargs -r kill -9 2>/dev/null || true
-            fi
-        fi
-        log "SUCCESS" "🛡️" "ACME certificate process completed"
     fi
+}
+
+# Function: True if the ACME certificate at $1 has to be requested
+acme_needs_cert() {
+    local cert="$1.pem"
+    [ -f "$cert" ] || return 0
+    openssl x509 -checkend $((20*24*3600)) -noout -in "$cert" >/dev/null 2>&1 || return 0
+    # Self-signed: subject and issuer are the same
+    [ "$(openssl x509 -in "$cert" -noout -subject | cut -d= -f2-)" = "$(openssl x509 -in "$cert" -noout -issuer | cut -d= -f2-)" ]
+}
+
+# Function: Request or renew the certificates that need it. nginx has to be running,
+# it answers the challenges. $1 = true forces it. A failure is logged and leaves the
+# certificate that is in place.
+issue_acme_certificates() {
+    local force="$1" changed=false
+    local common=(--home /usr/share/acme.sh --config-home /application/data/certs/acmesh/config
+                  --cert-home /application/data/certs/acmesh/certs)
+    [ "$L_ACME_DEBUG" = "true" ] && common+=(--debug 2)
+    local key_args=(--keylength "$L_KEYLENGTH")
+    if [ "$L_ECC" = "false" ] && [[ "$L_KEYLENGTH" == ec-* ]]; then
+        log "WARN" "🛡️" "RSA mode selected but ECC keylength specified, using default RSA 4096"
+        key_args=(--keylength 4096)
+    fi
+    # Without --ecc, --install-cert looks for the RSA certificate
+    local ecc_args=()
+    [[ "${key_args[1]}" == ec-* ]] && ecc_args=(--ecc)
+
+    for group in "${DOMAIN_GROUPS[@]}"; do
+        local base webroot domains=() d status
+        base=$(cert_base "$group")
+        webroot="/application/data/webroot/${group%% *}"
+
+        if [ "$force" != "true" ] && ! acme_needs_cert "$base"; then
+            # Up to 1.3 <name>.pem held the certificate alone; complete its chain
+            if [ -f "$base.fullchain.pem" ] && ! cmp -s "$base.pem" "$base.fullchain.pem" \
+                && [ "$(openssl x509 -in "$base.pem")" = "$(openssl x509 -in "$base.fullchain.pem")" ]; then
+                cp "$base.fullchain.pem" "$base.pem"
+                changed=true
+            fi
+            log "INFO" "🛡️" "ACME certificate for $group is valid"
+            continue
+        fi
+        set -f
+        for d in $group; do domains+=(-d "$d"); done
+        set +f
+        mkdir -p "$webroot/.well-known/acme-challenge/"
+
+        local args=(--issue --webroot "$webroot" "${domains[@]}" --server "$L_ACME_SERVER"
+                    --accountemail "$L_MAIL" --ca-path /application/data/certs/acmesh/ca "${key_args[@]}")
+        [ "$force" = "true" ] && args+=(--force)
+
+        log "INFO" "🛡️" "Starting acme.sh for: $group (Server: $L_ACME_SERVER, KeyLength: ${key_args[1]})"
+        status=0
+        acme.sh "${common[@]}" "${args[@]}" || status=$?
+        # 2 = acme.sh already holds a certificate that is not due; it is installed below
+        if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            log "ERROR" "🛡️" "acme.sh failed for $group (exit code $status), next attempt in ${L_MAINTENANCE_INTERVAL}s"
+            continue
+        fi
+
+        # <name>.pem gets the full chain: it is what the server blocks reference, and a
+        # certificate without its intermediates is rejected by many clients.
+        if acme.sh "${common[@]}" --install-cert -d "${group%% *}" "${ecc_args[@]}" \
+            --key-file "$base.key" --fullchain-file "$base.fullchain.pem" \
+            && cp "$base.fullchain.pem" "$base.pem"; then
+            chmod 600 "$base.key"
+            chmod 640 "$base.pem" "$base.fullchain.pem"
+            changed=true
+            log "SUCCESS" "🛡️" "ACME certificate for $group installed"
+        else
+            log "ERROR" "🛡️" "Could not install the ACME certificate for $group"
+        fi
+    done
+
+    if [ "$changed" = "true" ]; then
+        nginx -s reload && log "SUCCESS" "🌐" "nginx reloaded with the new certificates"
+    fi
+}
+
+# Function: Certificates and log rotation, for as long as the container runs.
+#
+# Not crond: busybox's crond changes to the crontab's user for every job, which only
+# root can do, so in this image it never ran one.
+maintenance_loop() {
+    set +e
+    local force="$L_ACME_FORCE" i
+    for ((i = 0; i < 60; i++)); do
+        curl -fs -o /dev/null http://127.0.0.1:4444/health && break
+        sleep 1
+    done
+    while true; do
+        if [ "$L_TLS_MODE" = "acme" ]; then
+            issue_acme_certificates "$force"
+            force=false
+        fi
+        # Rotates once a day, whatever the interval; its state is kept with the logs
+        /usr/sbin/logrotate --state /application/data/logs/.logrotate.status /etc/logrotate.conf \
+            || log "WARN" "📜" "Log rotation failed"
+        sleep "$L_MAINTENANCE_INTERVAL"
+    done
 }
 
 check_directory() {
@@ -696,23 +629,17 @@ setup_environment() {
 
 # Function: Start services
 start_services() {
-    # Start cron daemon in background for logrotate etc.
-    log "INFO" "⏲️" "Starting cron daemon..."
-    if /usr/sbin/crond -b -l 8; then
-        log "SUCCESS" "⏲️" "Cron daemon started successfully"
-    else
-        log "ERROR" "⏲️" "Cron daemon could not be started!"
-        exit 1;
+    if [ ${#L_COMMAND[@]} -eq 0 ]; then
+        L_COMMAND=(nginx -g "daemon off;")
+    fi
+    if [ "${L_COMMAND[0]}" = "nginx" ]; then
+        maintenance_loop &
     fi
 
-    # Start nginx (or passed command) with OpenSSL config
-    if [ ${#L_COMMAND[@]} -eq 0 ]; then
-        log "INFO" "➡️" "No start command provided, starting nginx as default"
-        env OPENSSL_CONF=/etc/nginx/openssl.conf nginx -g 'daemon off;' 2>&1
-    else
-        log "INFO" "➡️" "Starting with command: ${L_COMMAND[*]}"
-        env OPENSSL_CONF=/etc/nginx/openssl.conf "${L_COMMAND[@]}" 2>&1
-    fi
+    # exec: the command becomes PID 1 and receives the signal of `docker stop`
+    log "INFO" "➡️" "Starting with command: ${L_COMMAND[*]}"
+    export OPENSSL_CONF=/etc/nginx/openssl.conf
+    exec "${L_COMMAND[@]}" 2>&1
 }
 
 # ============================================================================
@@ -733,9 +660,9 @@ collect_domains
 # Generate SSL certificates
 generate_ssl_certificates
 
-# Handle ACME certificate process
-handle_acme_certificates
+# Prepare ACME (certificates are requested once nginx runs)
+prepare_acme
 
-# Start services (nginx, cron)
+# Start nginx and the maintenance loop
 start_services
 

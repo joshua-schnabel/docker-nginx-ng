@@ -1,0 +1,98 @@
+# Used by scripts/integration-test.sh. The restrictions are those of
+# docker-compose.example.yml, so the tests run what the documentation offers.
+x-nginx: &nginx
+  image: ${IMAGE:-nginx-integration}
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs:
+    - /application/run:size=2M,uid=1001,gid=1001,mode=0770,noexec,nosuid,nodev
+    - /application/tmp:size=32M,uid=1001,gid=1001,mode=0770,noexec,nosuid,nodev
+    - /var/lib/nginx/logs:size=8M,uid=1001,gid=1001,mode=0755,noexec,nosuid,nodev
+
+services:
+  "off":
+    <<: *nginx
+    environment: { TLS_MODE: "off", MAINTENANCE_INTERVAL: "5" }
+
+  # A certificate of the operator's own that expires in 10 days
+  custom-init:
+    <<: *nginx
+    entrypoint: ["bash", "-euc"]
+    command:
+      - |
+        mkdir -p certs
+        openssl req -x509 -newkey rsa:2048 -nodes -days 10 -subj "/O=Operator/CN=localhost" \
+          -addext "subjectAltName=DNS:localhost" -keyout certs/localhost.key -out certs/localhost.pem
+        sha256sum certs/localhost.* > certs/before.sha256
+    working_dir: /application/data
+    volumes: ["custom:/application/data"]
+  custom:
+    <<: *nginx
+    environment: { TLS_MODE: custom, FORCE_TLS: "true" }
+    volumes: ["custom:/application/data"]
+    depends_on:
+      custom-init: { condition: service_completed_successfully }
+
+  # A CA for the ACME server's own HTTPS, and a site that asks for a certificate
+  acme-init:
+    <<: *nginx
+    entrypoint: ["bash", "-euc"]
+    command:
+      - |
+        mkdir -p certs sites-enabled webroot/www.example.test
+        openssl req -x509 -newkey rsa:2048 -nodes -days 10 -subj "/CN=pebble" \
+          -addext "subjectAltName=DNS:pebble" -keyout /pebble/key.pem -out /pebble/cert.pem
+        chmod 644 /pebble/key.pem
+        cp /pebble/cert.pem certs/pebble-ca.pem
+        echo acme-site > webroot/www.example.test/index.html
+        cat > sites-enabled/www.conf <<'CONF'
+        server {
+          listen 8080;
+          listen 8443 ssl;
+          http2 on;
+          server_name www.example.test example.test;
+          ssl_certificate     /application/data/certs/www.example.test_example.test.pem;
+          ssl_certificate_key /application/data/certs/www.example.test_example.test.key;
+          include /application/config/snippets/tls.conf;
+          location / { root /application/data/webroot/www.example.test; index index.html; }
+        }
+        CONF
+        chown -R 1001:1001 /application/data
+    working_dir: /application/data
+    tmpfs: ["/application/tmp:uid=1001,gid=1001"]
+    volumes: ["acme:/application/data", "pebble:/pebble"]
+    user: "0"
+    cap_add: [CHOWN, DAC_OVERRIDE]
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    command: ["-config", "/config.json", "-strict"]
+    environment: { PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0" }
+    configs: [{ source: pebble, target: /config.json }]
+    volumes: ["pebble:/pebble:ro"]
+    depends_on:
+      acme-init: { condition: service_completed_successfully }
+  acme:
+    <<: *nginx
+    environment:
+      TLS_MODE: acme
+      ACME_MAIL: test@example.test
+      ACME_SERVER: https://pebble:14000/dir
+      ACME_CA_BUNDLE: /application/data/certs/pebble-ca.pem
+      MAINTENANCE_INTERVAL: "5"
+    volumes: ["acme:/application/data"]
+    networks:
+      default: { aliases: [www.example.test, example.test] }
+    depends_on: [pebble]
+
+configs:
+  pebble:
+    content: |
+      {"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+        "certificate": "/pebble/cert.pem", "privateKey": "/pebble/key.pem",
+        "httpPort": 8080, "tlsPort": 8443, "ocspResponderURL": "", "externalAccountBindingRequired": false}}
+
+volumes:
+  custom:
+  acme:
+  pebble:
