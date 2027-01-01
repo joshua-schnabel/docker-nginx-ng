@@ -1,0 +1,223 @@
+name: Package lock
+
+# A daily look whether Alpine has newer packages, opened as one pull request into
+# `dev` that moves apk-packages.lock.
+#
+# Dependabot does not read apk. And Alpine keeps one build of a package in a
+# stable branch: as soon as it publishes the next, the image cannot be built from
+# the old lock any more. So this is not only how a fixed nginx gets in, it is also
+# what keeps every other build working.
+#
+# ── Merged by itself, and without a wait ──────────────────────────────────
+# Everywhere else an unattended update waits 48 hours after publication. Here it
+# cannot: the version in the lock is gone from the repository by then, and every
+# build on `dev` would fail for two days. What speaks for it: these are packages
+# of a stable Alpine branch, signed by Alpine and checked by apk, and the gates,
+# the integration test among them, run on the result. Another Alpine branch never
+# comes this way; the base image in the Dockerfile decides it.
+#
+# ── The two jobs ──────────────────────────────────────────────────────────
+# `look` checks out `dev` and lets apk resolve inside the base image, with no
+# environment and a read-only token; it hands the file on as an artefact.
+# `propose` alone takes the `maintenance` environment and runs no checkout and no
+# third-party code.
+#
+# The token is an app's because a pull request opened with GITHUB_TOKEN starts no
+# checks, and a merge enabled with it starts no CI on `dev`.
+#
+# The branch is `maintenance/apk-lock`, which auto-pr.yml ignores with the rest of
+# `maintenance/**`. It is this workflow's alone and is rebuilt from current `dev`.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: apk-lock
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Look for newer packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No environment: nothing here can read the maintenance app's key.
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.look.outputs.changed }}
+      base: ${{ steps.look.outputs.base }}
+    steps:
+      - name: Check out dev, without a credential
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          persist-credentials: false
+
+      - name: Resolve the packages again
+        id: look
+        # `shell: bash` for pipefail: under the default `bash -e` the step
+        # would take `tee`'s status, and an update that died half-way would
+        # pass with a partly rewritten file.
+        shell: bash
+        run: |
+          # Assigned first: a failed substitution inside `echo` would not stop
+          # the step.
+          base=$(git rev-parse HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          bash scripts/apk-lock.sh update | tee "$RUNNER_TEMP/moved.txt"
+          if git diff --quiet -- apk-packages.lock; then
+            echo "The lock is current; nothing to propose."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff -- apk-packages.lock
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          cp apk-packages.lock "$RUNNER_TEMP/apk-packages.lock"
+
+      - name: Hand the result on
+        if: steps.look.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-lock
+          path: |
+            ${{ runner.temp }}/apk-packages.lock
+            ${{ runner.temp }}/moved.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  propose:
+    name: Open or refresh the PR into dev
+    runs-on: ubuntu-latest
+    needs: look
+    if: needs.look.outputs.changed == 'true'
+    timeout-minutes: 10
+    environment: maintenance
+    # The writes come from the app token; GITHUB_TOKEN gets nothing.
+    permissions: {}
+    steps:
+      - name: Take the result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-lock
+          path: ${{ runner.temp }}/apk-lock
+
+      - name: Mint a one-hour app token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Commit through the API, then open or refresh the PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: maintenance/apk-lock
+          BASE: ${{ needs.look.outputs.base }}
+          LOCK: ${{ runner.temp }}/apk-lock/apk-packages.lock
+          MOVED: ${{ runner.temp }}/apk-lock/moved.txt
+        run: |
+          # Through the Git database API: GitHub signs a commit an app creates
+          # there, both branch rulesets require signatures, and git never holds
+          # the token. Blob, tree and commit first, the branch last.
+          api="repos/${GITHUB_REPOSITORY}/git"
+          if ! [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base commit from the look job is not a SHA: '$BASE'"
+            exit 1
+          fi
+          # The other job can write its outputs. Only the current dev head
+          # may supply the parent and tree of a commit signed by the app.
+          dev=$(gh api "$api/ref/heads/dev" --jq .object.sha)
+          if [ "$BASE" != "$dev" ]; then
+            echo "::error::the update is not based on the current dev head"
+            exit 1
+          fi
+
+          # The artefact crossed a job boundary, and this job holds the key: check
+          # it before signing it. Comments, and lines in the form
+          # scripts/apk-lock.sh accepts, each package once — nothing else. (No
+          # checkout here, so the pattern is repeated.)
+          bad=$(grep -vE '^# [A-Za-z0-9 ./-]+$|^[a-z0-9][a-zA-Z0-9._+-]*=[0-9][a-zA-Z0-9._]*-r[0-9]+$' "$LOCK" || true)
+          twice=$(grep -v '^#' "$LOCK" | cut -d= -f1 | sort | uniq -d)
+          if [ -n "$bad" ] || [ -n "$twice" ] || [ "$(grep -c '^nginx=' "$LOCK")" != 1 ]; then
+            echo "::error::the proposed apk-packages.lock is not a list of packages and versions"
+            exit 1
+          fi
+
+          # Only the lines the script printed, and only if they look like one.
+          moved=$(grep -E '^[a-zA-Z0-9._+-]+: [a-zA-Z0-9._-]+ -> [a-zA-Z0-9._-]+$' "$MOVED" || true)
+
+          blob=$(jq -n --rawfile f "$LOCK" '{content: ($f | @base64), encoding: "base64"}' \
+            | gh api -X POST "$api/blobs" --input - --jq .sha)
+
+          # Already proposed: an open PR's branch holds this very file. Leave it,
+          # so its checks are not rerun for nothing. Without auto-merge something
+          # went wrong or somebody pushed to it: then it is built anew.
+          state=$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null || echo NONE)
+          current=""
+          if [ "$state" = "OPEN" ] &&
+             [ "$(gh pr view "$BRANCH" --json autoMergeRequest --jq '.autoMergeRequest != null')" = true ]; then
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/contents/apk-packages.lock?ref=${BRANCH}" \
+                        --jq .sha 2>/dev/null || true)
+          fi
+          if [ "$current" = "$blob" ]; then
+            echo "The open proposal already holds this lock and is queued."
+            exit 0
+          fi
+
+          base_tree=$(gh api "$api/commits/$BASE" --jq .tree.sha)
+          tree=$(jq -n --arg base_tree "$base_tree" --arg blob "$blob" \
+            '{base_tree: $base_tree, tree: [{path: "apk-packages.lock", mode: "100644", type: "blob", sha: $blob}]}' \
+            | gh api -X POST "$api/trees" --input - --jq .sha)
+          jq -n --arg tree "$tree" --arg base "$BASE" --arg moved "$moved" \
+            '{tree: $tree, parents: [$base],
+              message: ("chore(deps): refresh the package lock\n\n" + $moved)}' \
+            | gh api -X POST "$api/commits" --input - > "$RUNNER_TEMP/commit.json"
+          commit=$(jq -r .sha "$RUNNER_TEMP/commit.json")
+          if [ "$(jq -r .verification.verified "$RUNNER_TEMP/commit.json")" != "true" ]; then
+            echo "::error::GitHub did not sign the commit ($(jq -r .verification.reason "$RUNNER_TEMP/commit.json")); both rulesets require signatures, so the PR could never merge"
+            exit 1
+          fi
+
+          if gh api "$api/ref/heads/${BRANCH}" --silent 2>/dev/null; then
+            gh api -X PATCH "$api/refs/heads/${BRANCH}" -f sha="$commit" -F force=true --silent
+          else
+            gh api -X POST "$api/refs" -f ref="refs/heads/${BRANCH}" -f sha="$commit" --silent
+          fi
+          echo "Committed $commit, signed by GitHub."
+
+          {
+            echo "Newer Alpine packages, from \`.github/workflows/apk-lock.yml\`."
+            echo
+            echo '```text'
+            printf '%s\n' "$moved"
+            echo '```'
+            echo
+            echo "**Merges by itself** once every required check has passed. Until then \`dev\` may not build: Alpine no longer offers the old versions."
+          } > "$RUNNER_TEMP/body.md"
+
+          if [ "$state" = "OPEN" ]; then
+            gh pr edit "$BRANCH" --body-file "$RUNNER_TEMP/body.md"
+            echo "Refreshed the open PR."
+          else
+            gh pr create --base dev --head "$BRANCH" \
+              --title "chore(deps): refresh the package lock" \
+              --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+          # With the app's token, so that the merge GitHub performs later is the
+          # app's and starts CI on `dev`. GitHub updates a pull request's head a
+          # moment after its branch, and `--match-head-commit` refuses anything
+          # else, so wait for it.
+          for _ in $(seq 10); do
+            head=$(gh pr view "$BRANCH" --json headRefOid --jq .headRefOid)
+            [ "$head" = "$commit" ] && break
+            sleep 3
+          done
+          gh pr merge "$BRANCH" --auto --squash --match-head-commit "$commit"

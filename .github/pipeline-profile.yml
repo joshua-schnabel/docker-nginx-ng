@@ -86,3 +86,18 @@ deviations:
   - id: CONT-05
     reason: "/application/data holds certificates, logs and uploads, so the container writes to it"
     decided: "2027-01-01"
+  - id: DEP-01
+    reason: "no cargo; docker-compose is the third ecosystem, for the integration test"
+    decided: "2027-01-02"
+  - id: DEP-07
+    reason: "no crates"
+    decided: "2027-01-02"
+  - id: DEP-08
+    reason: "apk-packages.lock takes the place of Cargo.lock, refreshed daily by apk-lock.yml"
+    decided: "2027-01-02"
+  - id: DEP-10
+    reason: "Alpine removes a version when it publishes the next, so waiting 48 hours would break every build; the packages are signed and from a stable branch"
+    decided: "2027-01-02"
+  - id: DEP-11
+    reason: "the branch is maintenance/apk-lock"
+    decided: "2027-01-02"
