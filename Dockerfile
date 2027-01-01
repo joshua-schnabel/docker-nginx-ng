@@ -3,20 +3,28 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 ARG VERSION="dev"
 ENV IMAGE_VERSION=$VERSION
 
-LABEL org.opencontainers.image.title="jschnabel/nginx" \
-      org.opencontainers.image.description="Lightweight Nginx container" \
+LABEL org.opencontainers.image.title="nginx-ng" \
+      org.opencontainers.image.description="nginx on Alpine with HTTP/2, TLS 1.3, ACME certificates and Prometheus metrics" \
       org.opencontainers.image.url="https://joshua-schnabel.de" \
       org.opencontainers.image.source="https://github.com/joshua-schnabel/docker-nginx-ng" \
       org.opencontainers.image.vendor="Joshua Schnabel" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version=$VERSION
 
+# Exactly the locked versions, nothing beside them. Alpine drops a version once it
+# has a newer one; then this fails until scripts/apk-lock.sh update has run.
+#
 # acme.sh comes from Alpine as well: a signed package of a known version. Only its
 # webroot mode is used, so its DNS, deploy and notify plugins are removed.
-RUN set -eux; \
-    apk --no-cache add \
-      bash openssl curl acme.sh logrotate \
-      nginx nginx-mod-http-lua nginx-mod-http-headers-more nginx-mod-stream nginx-mod-mail nginx-mod-http-dav-ext; \
+COPY apk-packages.lock /tmp/
+# hadolint ignore=DL4006  # pipefail is set; Hadolint only looks for a SHELL line
+RUN set -eux -o pipefail; \
+    grep -v '^#' /tmp/apk-packages.lock | sort > /tmp/locked; \
+    xargs apk add --no-cache < /tmp/locked \
+      || { echo "Locked versions not available: run scripts/apk-lock.sh update" >&2; exit 1; }; \
+    apk info -v | sed -E 's/-([0-9][^-]*-r[0-9]+)$/=\1/' | sort > /tmp/installed; \
+    diff /tmp/locked /tmp/installed; \
+    rm /tmp/apk-packages.lock /tmp/locked /tmp/installed; \
     rm -rf /usr/share/acme.sh/dnsapi /usr/share/acme.sh/deploy /usr/share/acme.sh/notify; \
     rm -f /etc/logrotate.d/*; \
     # www-data with UID/GID 1001 and without login
@@ -47,6 +55,7 @@ STOPSIGNAL SIGTERM
 WORKDIR /application
 VOLUME ["/application/data/"]
 ENV HOME=/application/tmp TMPDIR=/application/tmp
-USER www-data
+# www-data, as a number: Kubernetes' runAsNonRoot cannot check a name
+USER 1001:1001
 ENTRYPOINT ["/application/entrypoint.sh"]
 CMD ["nginx", "-g", "daemon off;"]

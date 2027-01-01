@@ -1,0 +1,14 @@
+# The Alpine packages this image asks for, one per line. Their exact versions,
+# and those of everything they pull in, are in apk-packages.lock. After a change
+# here, or to the base image: bash scripts/apk-lock.sh update
+acme.sh
+bash
+curl
+logrotate
+nginx
+nginx-mod-http-dav-ext
+nginx-mod-http-headers-more
+nginx-mod-http-lua
+nginx-mod-mail
+nginx-mod-stream
+openssl

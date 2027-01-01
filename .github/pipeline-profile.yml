@@ -1,0 +1,88 @@
+# The project's side of the pipeline standard (joshua-schnabel/pipeline-template).
+#
+# Read by its shared agents and skills; no workflow reads it. Everything here is
+# public information: names, never secrets. Format: standard/profile.md there.
+
+# The commit of pipeline-template this project was last synced with.
+standard: "99d01774741e174dead835759cdab1eac62f6a92"
+
+image:
+  name: "nginx-ng"
+  title: "nginx-ng"
+  description: "nginx on Alpine with HTTP/2, TLS 1.3, ACME certificates and Prometheus metrics"
+  dockerhub: "jschnabel/nginx-ng"
+  ghcr: "ghcr.io/joshua-schnabel/nginx-ng"
+  platforms: ["linux/amd64", "linux/arm64"]
+
+apps:
+  release: "docker-nginx-release"
+  maintenance: "docker-nginx-maintenance"
+
+release:
+  assets: ["nginx-ng-{version}.cdx.json", "test-report.md"]
+  housekeeping_branch: "release/prepare-after-v{version}"
+
+# No Cargo workspace. The product's own code is the entrypoint and its configuration.
+workspace:
+  crate_prefix: ""
+  source_dirs: ["application", "nginx", "logrotate"]
+
+languages: []
+
+# The first three are written in the last step of standard/build.md.
+docs:
+  pipeline: "docs/ci-cd.md"
+  workflows: "docs/workflows.md"
+  releasing: "docs/releasing.md"
+
+# Requirements this project deliberately does not meet. The standard is written for
+# Rust workspaces; this image has no compiled code of its own.
+deviations:
+  - id: GATE-06
+    reason: "no supply-chain job; the image scan is the only check with a compare mode"
+    decided: "2027-01-01"
+  - id: GATE-08
+    reason: "no crates; the licences and sources are those of Alpine packages"
+    decided: "2027-01-01"
+  - id: GATE-09
+    reason: "the only suppressions are in .trivyignore.yaml, whose expiry Trivy enforces"
+    decided: "2027-01-01"
+  - id: GATE-10
+    reason: "no toolchain, so no beta leg"
+    decided: "2027-01-01"
+  - id: SRC-01
+    reason: "no Rust; Hadolint and ShellCheck lint what there is"
+    decided: "2027-01-01"
+  - id: SRC-02
+    reason: "no Rust; the integration test covers the image"
+    decided: "2027-01-01"
+  - id: SRC-03
+    reason: "no crates; Trivy covers the Alpine packages"
+    decided: "2027-01-01"
+  - id: SRC-04
+    reason: "no compiler, so no MSRV"
+    decided: "2027-01-01"
+  - id: SRC-05
+    reason: "no unit tests to measure; the integration test runs every TLS mode"
+    decided: "2027-01-01"
+  - id: SRC-06
+    reason: "no coverage job"
+    decided: "2027-01-01"
+  - id: SRC-08
+    reason: "no manifest; the changelog is the only place that holds the version"
+    decided: "2027-01-01"
+  - id: SRC-09
+    reason: "no deny.toml"
+    decided: "2027-01-01"
+  - id: SRC-12
+    reason: "no RustSec database"
+    decided: "2027-01-01"
+  - id: SRC-13
+    reason: "no cargo tools"
+    decided: "2027-01-01"
+  - id: CONT-04
+    reason: "nginx cannot act as an HTTP client; curl is in the image anyway, for acme.sh"
+    decided: "2027-01-01"
+  - id: CONT-05
+    reason: "/application/data holds certificates, logs and uploads, so the container writes to it"
+    decided: "2027-01-01"

@@ -1,7 +1,7 @@
 # The hardened way to run the image, as described in README.md ("Security").
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     container_name: nginx
     restart: unless-stopped
     ports:

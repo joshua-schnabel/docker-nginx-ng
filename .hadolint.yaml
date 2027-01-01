@@ -1,0 +1,2 @@
+# Hadolint's configuration for the lint job in ci.yml. An entry here says why.
+failure-threshold: warning
