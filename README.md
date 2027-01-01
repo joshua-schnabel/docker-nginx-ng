@@ -1,8 +1,8 @@
 # jschnabel/docker-nginx
 
 ![](https://img.shields.io/badge/base--image-alpine-blue?logo=docker&logoColor=white)
-[![](https://img.shields.io/docker/stars/jschnabel/nginx?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx)
-[![](https://img.shields.io/docker/pulls/jschnabel/nginx?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx)
+[![](https://img.shields.io/docker/stars/jschnabel/nginx-ng?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng)
+[![](https://img.shields.io/docker/pulls/jschnabel/nginx-ng?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng)
 [![](https://img.shields.io/github/license/joshua-schnabel/docker-nginx-ng?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/blob/main/LICENSE)
 [![](https://img.shields.io/github/issues/joshua-schnabel/docker-nginx-ng?logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/issues)
 
@@ -15,13 +15,13 @@
 ___A lightweight, pre-configured nginx container with HTTP/2, TLS 1.3 and SSL Labs A rating___
 
 Current Version:
-[![](https://img.shields.io/docker/v/jschnabel/nginx/latest?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
-[![](https://img.shields.io/docker/image-size/jschnabel/nginx/latest?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
+[![](https://img.shields.io/docker/v/jschnabel/nginx-ng/latest?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng/tags)
+[![](https://img.shields.io/docker/image-size/jschnabel/nginx-ng/latest?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng/tags)
 [![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx-ng/main?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/commits/main)
 
 Development Version:
-[![](https://img.shields.io/docker/v/jschnabel/nginx/latest-dev?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
-[![](https://img.shields.io/docker/image-size/jschnabel/nginx/latest-dev?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx/tags)
+[![](https://img.shields.io/docker/v/jschnabel/nginx-ng/dev?color=yellow&logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng/tags)
+[![](https://img.shields.io/docker/image-size/jschnabel/nginx-ng/dev?logo=docker&logoColor=white)](https://hub.docker.com/r/jschnabel/nginx-ng/tags)
 [![](https://img.shields.io/github/last-commit/joshua-schnabel/docker-nginx-ng/dev?label=last%20change&logo=github&logoColor=white)](https://github.com/joshua-schnabel/docker-nginx-ng/commits/dev)
 
 - Built on lightweight and secure Alpine Linux
@@ -70,7 +70,7 @@ docker run -d \
   --name nginx-demo \
   -p 80:8080 \
   -v $(pwd)/data:/application/data \
-  jschnabel/nginx:latest
+  jschnabel/nginx-ng:latest
 ```
 
 Browse to `http://localhost/` (port 80 forwarded to internal 8080) and you’ll see the bundled welcome page. All runtime data lives under `./data` on the host.
@@ -80,7 +80,7 @@ Browse to `http://localhost/` (port 80 forwarded to internal 8080) and you’ll 
 ```yml
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     container_name: nginx
     restart: unless-stopped
     ports:
@@ -108,7 +108,7 @@ The snippets below assume you persist the full data directory, e.g. `- ./data:/a
 ```yml
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     ports:
       - "80:8080"
       - "443:8443"
@@ -125,7 +125,7 @@ All `.conf` files from `/application/data/sites-enabled` and `/application/data/
 ```yml
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     ports: ["80:8080", "443:8443"]
     volumes:
       - ./nginx/webroot:/application/data/webroot
@@ -299,7 +299,7 @@ Set `TLS_MODE=off` and optionally only publish port 80.
 ```yml
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     environment:
       - TLS_MODE=off
     ports:
@@ -328,7 +328,7 @@ Hardened docker-compose example:
 ```yml
 services:
   nginx:
-    image: jschnabel/nginx:latest
+    image: jschnabel/nginx-ng:latest
     container_name: nginx-secure
     restart: unless-stopped
     ports:
@@ -373,6 +373,7 @@ Tips:
 
 ## Upgrade notes (1.x → 2.0)
 
+- The image is now `jschnabel/nginx-ng`, also at `ghcr.io/joshua-schnabel/nginx-ng`; `jschnabel/nginx` gets no further updates from here
 - Paths migrated from `/media/...` to `/application/...` — update volumes accordingly
 - Internal ports are 8080/8443 (instead of 80/443). Host ports remain freely mappable
 - The container runs as UID/GID 1001 — the mounted data directory has to be writable for it
@@ -384,7 +385,7 @@ Tips:
 | Tag          | Purpose                | Branch | Architectures                         |
 |--------------|------------------------|--------|---------------------------------------|
 | latest       | Stable release         | main   | linux/amd64, linux/arm64|
-| latest-dev   | Development snapshot   | dev    | linux/amd64, linux/arm64|
+| dev          | Development snapshot   | dev    | linux/amd64, linux/arm64|
 | versioned    | Pinned release (e.g. 2.0.0) | tags | linux/amd64, linux/arm64 |
 
 ## Snippet catalog

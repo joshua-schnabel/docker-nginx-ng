@@ -4,3 +4,6 @@ doc
 scripts
 *.md
 docker-compose*.yml
+apk-packages.txt
+.claude
+.*.yaml

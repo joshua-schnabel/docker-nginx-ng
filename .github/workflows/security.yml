@@ -1,0 +1,215 @@
+name: Security
+
+# Source-code SAST (Semgrep). Runs on every branch push and every PR: it needs
+# no build, so security feedback happens everywhere, early. Image CVE scanning
+# (Trivy) lives in ci.yml, next to the build that produces the exact image.
+
+on:
+  push:          # every branch — SAST feedback before a PR even exists
+  pull_request:  # every PR, including the dev → main release PR
+  # For dev-catchup.yml: an auto-merged Dependabot bump reaches `dev` as a push
+  # that starts nothing, and the catch-up dispatches this workflow instead.
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only by default. `security-events: write` belongs to the one job that
+# uploads SARIF, not to the workflow: shellcheck and actionlint only read the
+# tree — and actionlint additionally mounts it into a container — so neither has
+# any business being able to write to the Security tab.
+permissions:
+  contents: read
+
+# The `Security ·` prefix on the scanner names groups them on the run page, the
+# same way ci.yml groups its stages; GitHub has no stages of its own. The gate
+# below deliberately carries no prefix — it is the name the branch ruleset
+# requires, and a renamed required check never reports again, which blocks every
+# pull request indefinitely.
+jobs:
+  # ── ShellCheck over the scripts ────────────────────────────────────────────
+  # The shell in this repository is not glue: application/ holds the entrypoint,
+  # which is the product, and scripts/*.sh drive the integration suite, where a
+  # quoting bug is a gate that passes without gating.
+  # Semgrep has no registry ruleset for shell — `p/bash` and `p/shell` are both
+  # 404 — so this is the tool that covers them.
+  #
+  # actionlint already shellchecks the `run:` blocks inside the workflows; this
+  # covers the scripts those blocks call.
+  shellcheck:
+    name: Security · ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pre-installed on GitHub's Ubuntu runners.
+      - name: shellcheck
+        run: |
+          shellcheck --severity=warning scripts/*.sh
+          shellcheck --severity=warning application/entrypoint.sh application/config/scripts/*.sh
+
+  # ── actionlint over the workflows ─────────────────────────────────────────
+  # It catches what YAML validity cannot: an unknown `uses:` input, a bad job
+  # dependency, a shell error inside a `run:` block — and expression syntax in
+  # places it is easy to forget is parsed, including comments.
+  actionlint:
+    name: Security · Actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned by digest and run as a container rather than through the
+      # upstream install script: `curl | bash` from a moving branch is exactly
+      # the supply-chain shape this repository refuses everywhere else.
+      # Dependabot does not see `docker run` images, so the pin lives in
+      # .github/tool-pins.env and tool-pins.yml proposes its bumps.
+      - name: actionlint
+        run: |
+          image=$(bash scripts/tool-pins.sh get ACTIONLINT_IMAGE)
+          docker run --rm -v "$PWD:/repo" -w /repo "$image" -color
+
+  # ── Semgrep SAST (source code analysis) ────────────────────────────────────
+  semgrep:
+    name: Security · Semgrep SAST
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write   # the SARIF upload, and nothing else in this file
+    # Pinned by digest — `semgrep/semgrep` without a tag is `:latest`, i.e. a
+    # moving image that runs on every push and PR. The *rules* are fetched at
+    # scan time from the Semgrep registry (`--config p/…`), not
+    # baked into the image, so a pinned image still scans with current rules.
+    #
+    # One rule is left out: it reports every use of `$host`. Passing the Host
+    # header on is what a reverse proxy is for, and the image cannot know its
+    # operator's host names.
+    #
+    # Run with `docker run` rather than as the job's `container:`: the pin
+    # lives in .github/tool-pins.env, where tool-pins.yml can move it without
+    # a token that may edit workflows, and a `container:` cannot read a file.
+    # Dependabot sees neither form (dependabot-core#5819). The SARIF goes to
+    # stdout and is written by the runner, so no file in the workspace ends
+    # up owned by the container's user.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the Semgrep pin
+        id: pin
+        # Assigned first: a failed substitution inside `echo` would not
+        # stop the step, and the job would fail later, somewhere else.
+        run: |
+          pin=$(bash scripts/tool-pins.sh get SEMGREP_IMAGE)
+          echo "image=$pin" >> "$GITHUB_OUTPUT"
+
+      # Pass 1: full scan → SARIF, uploaded to the Security tab (never blocks).
+      - name: Semgrep – full scan (SARIF)
+        env:
+          IMAGE: ${{ steps.pin.outputs.image }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" \
+            semgrep scan \
+              --config p/nginx \
+              --config p/dockerfile \
+              --config p/docker-compose \
+              --config p/github-actions \
+              --config p/secrets \
+              --exclude-rule generic.nginx.security.request-host-used.request-host-used \
+              --sarif \
+              . > semgrep.sarif
+        continue-on-error: true
+
+      # GitHub code scanning ignores the SARIF `suppressions` property, so a
+      # `nosemgrep`-suppressed finding would stay open in the Security tab
+      # forever. Strip suppressed results before upload: a reviewed, in-code
+      # `# nosemgrep: <rule>` comment (with its why) is the single source of
+      # truth for accepted findings. The rule itself stays active everywhere
+      # else — only explicitly suppressed matches are dropped, never a rule.
+      - name: Drop nosemgrep-suppressed findings from SARIF
+        run: |
+          python3 - <<'EOF'
+          import json
+
+          with open("semgrep.sarif") as f:
+              sarif = json.load(f)
+          for run in sarif["runs"]:
+              kept = [r for r in run.get("results", []) if not r.get("suppressions")]
+              dropped = len(run.get("results", [])) - len(kept)
+              if dropped:
+                  print(f"dropping {dropped} suppressed finding(s) from the upload")
+              run["results"] = kept
+          with open("semgrep.sarif", "w") as f:
+              json.dump(sarif, f)
+          EOF
+
+      - name: Upload SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
+
+      # Pass 2: blocking scan — ERROR-severity findings fail the run (gate).
+      - name: Semgrep – blocking scan (ERROR severity)
+        env:
+          IMAGE: ${{ steps.pin.outputs.image }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" \
+            semgrep scan \
+              --config p/nginx \
+              --config p/dockerfile \
+              --config p/docker-compose \
+              --config p/github-actions \
+              --config p/secrets \
+              --exclude-rule generic.nginx.security.request-host-used.request-host-used \
+              --error \
+              .
+
+  # ── The fan-in gate the ruleset points at ─────────────────────────────────
+  #
+  # Same reasoning as ci.yml's two gates: the ruleset names this one job, and
+  # the job derives its answer from `needs`, so a scanner added to this file is
+  # covered the moment it is wired in rather than the moment somebody remembers
+  # to edit a repository setting.
+  #
+  # `if: always()` is load-bearing — without it a gate whose dependency failed
+  # is skipped rather than failed, and GitHub counts a skipped required check as
+  # satisfied.
+  #
+  # The body is identical to ci.yml's two gates apart from $STAGE; see the
+  # comment there for why that triplication is preferred over a local composite
+  # action. Unlike those two, this gate orders nothing — nothing follows it in
+  # this file. It exists purely to be the required check.
+  security-gate:
+    name: Security gate
+    runs-on: ubuntu-latest
+    needs: [shellcheck, actionlint, semgrep]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Every scanner succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          STAGE: Security
+        run: |
+          # Written before the verdict, so a failing stage still reports which
+          # scanner failed on the run's summary page.
+          {
+            echo "## $STAGE stage"
+            echo
+            echo "| job | result |"
+            echo "|---|---|"
+            printf '%s' "$RESULTS" | jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          bad="$(printf '%s' "$RESULTS" \
+            | jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"')"
+          if [ -n "$bad" ]; then
+            echo "::error::security gate failed: $(echo "$bad" | tr '\n' ' ')"
+            exit 1
+          fi
