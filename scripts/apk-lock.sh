@@ -14,7 +14,7 @@
 # Alpine keeps only the newest build of a package in a stable branch. Once it
 # replaces one, the image cannot be built from the old lock any more and the
 # build fails until `update` has run. That is the price of knowing what is inside.
-# .github/workflows/apk-lock.yml runs it every day.
+# .github/workflows/apk-lock.yml runs it every 12 hours.
 #
 # Nothing is installed by `update`: apk only simulates, for both architectures,
 # inside the base image the Dockerfile names. Needs docker.

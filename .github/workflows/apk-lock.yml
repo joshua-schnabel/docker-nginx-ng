@@ -1,12 +1,17 @@
 name: Package lock
 
-# A daily look whether Alpine has newer packages, opened as one pull request into
-# `dev` that moves apk-packages.lock.
+# Twice a day: does Alpine have newer packages? If so, one pull request into `dev`
+# that moves apk-packages.lock.
 #
 # Dependabot does not read apk. And Alpine keeps one build of a package in a
 # stable branch: as soon as it publishes the next, the image cannot be built from
 # the old lock any more. So this is not only how a fixed nginx gets in, it is also
 # what keeps every other build working.
+#
+# It takes the place of two workflows of the pipeline standard, the weekly
+# lockfile update and the security check every 12 hours: every new build is taken,
+# whether or not it fixes a known vulnerability. What Alpine has no fix for is
+# reported by image-scan.yml.
 #
 # ── Merged by itself, and without a wait ──────────────────────────────────
 # Everywhere else an unattended update waits 48 hours after publication. Here it
@@ -29,7 +34,7 @@ name: Package lock
 # `maintenance/**`. It is this workflow's alone and is rebuilt from current `dev`.
 on:
   schedule:
-    - cron: "41 4 * * *"
+    - cron: "11 3,15 * * *"   # every 12 hours, before security-release.yml
   workflow_dispatch:
 
 permissions: {}
