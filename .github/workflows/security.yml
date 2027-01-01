@@ -154,8 +154,9 @@ jobs:
         with:
           sarif_file: semgrep.sarif
 
-      # Pass 2: blocking scan — ERROR-severity findings fail the run (gate).
-      - name: Semgrep – blocking scan (ERROR severity)
+      # Pass 2: blocking scan — findings fail the run (gate). Pass 1's report is
+      # left out: it quotes the rules, and p/secrets finds its own patterns in it.
+      - name: Semgrep – blocking scan
         env:
           IMAGE: ${{ steps.pin.outputs.image }}
         run: |
@@ -168,6 +169,7 @@ jobs:
               --config p/secrets \
               --exclude-rule generic.nginx.security.request-host-used.request-host-used \
               --error \
+              --exclude semgrep.sarif \
               .
 
   # ── The fan-in gate the ruleset points at ─────────────────────────────────

@@ -42,8 +42,9 @@ in_ off curl -fs http://127.0.0.1:8080/ | grep "Welcome to your website" >/dev/n
 ok "welcome page"
 in_ off nginx -t 2>/dev/null || fail "nginx -t"
 ok "configuration is valid"
-in_ off curl -fs http://127.0.0.1:4444/metrics | grep '^nginx_http_requests_total' >/dev/null || fail "metrics"
-ok "metrics"
+# Each worker publishes its counters once a second
+counts_requests() { in_ off curl -fs http://127.0.0.1:4444/metrics | grep '^nginx_http_requests_total'; }
+until_ok 10 "metrics" counts_requests
 [ "$(in_ off id -u)" = 1001 ] || fail "runs as UID 1001"
 ok "runs as UID 1001"
 
