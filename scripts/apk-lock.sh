@@ -4,7 +4,7 @@
 # of the base image included.
 #
 #   apk-lock.sh update   resolve apk-packages.txt against Alpine's repositories
-#                        and rewrite the lock; prints what changed
+#                        and rewrite the lock; prints one line per change
 #   apk-lock.sh check    offline: is the lock well-formed, and does it name
 #                        every package of apk-packages.txt?
 #
@@ -14,6 +14,7 @@
 # Alpine keeps only the newest build of a package in a stable branch. Once it
 # replaces one, the image cannot be built from the old lock any more and the
 # build fails until `update` has run. That is the price of knowing what is inside.
+# .github/workflows/apk-lock.yml runs it every day.
 #
 # Nothing is installed by `update`: apk only simulates, for both architectures,
 # inside the base image the Dockerfile names. Needs docker.
@@ -80,7 +81,12 @@ update() {
     cat "$work/x86_64"
   } > "$work/lock"
   check "$work/lock"
-  if [ -f "$lock" ]; then diff "$lock" "$work/lock" || true; fi
+  if [ -f "$lock" ]; then
+    packages "$lock" | sort -t= -k1,1 > "$work/old"
+    packages "$work/lock" | sort -t= -k1,1 > "$work/new"
+    join -t= -a1 -a2 -e none -o 0,1.2,2.2 "$work/old" "$work/new" |
+      awk -F= '$2 != $3 { print $1 ": " $2 " -> " $3 }'
+  fi
   cat "$work/lock" > "$lock"
   echo "$lock: $(packages "$lock" | wc -l) packages"
 }

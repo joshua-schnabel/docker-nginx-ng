@@ -47,6 +47,8 @@ vulnerability goes to the maintainer, never into a commit, pull request or issue
 `apk-packages.txt` is what the image asks for, `apk-packages.lock` is what it gets.
 Alpine deletes a version when it publishes the next one, so a build that fails with
 "Locked versions not available" needs `bash scripts/apk-lock.sh update`.
+`.github/workflows/apk-lock.yml` does this daily and merges by itself when the gates
+are green. A new Alpine branch is a pull request the maintainer merges.
 
 ## Pipeline standard
 
