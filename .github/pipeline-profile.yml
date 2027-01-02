@@ -93,11 +93,23 @@ deviations:
     reason: "no crates"
     decided: "2027-01-02"
   - id: DEP-08
-    reason: "apk-packages.lock takes the place of Cargo.lock, refreshed daily by apk-lock.yml"
+    reason: "apk-packages.lock takes the place of Cargo.lock, refreshed every 12 hours by apk-lock.yml"
     decided: "2027-01-02"
   - id: DEP-10
     reason: "Alpine removes a version when it publishes the next, so waiting 48 hours would break every build; the packages are signed and from a stable branch"
     decided: "2027-01-02"
   - id: DEP-11
     reason: "the branch is maintenance/apk-lock"
+    decided: "2027-01-02"
+  - id: DEP-15
+    reason: "apk-lock.yml takes every new build of every package each 12 hours, so a fix needs no scan to be found; image-scan.yml reports what has none"
+    decided: "2027-01-02"
+  - id: DEP-16
+    reason: "no update waits, so no severity has to be looked up"
+    decided: "2027-01-02"
+  - id: MON-01
+    reason: "no crates, so no RustSec advisories; image-scan.yml covers the packages"
+    decided: "2027-01-02"
+  - id: MON-08
+    reason: "advisories.yml does not exist here"
     decided: "2027-01-02"
